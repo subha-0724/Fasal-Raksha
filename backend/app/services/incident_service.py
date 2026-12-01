@@ -28,3 +28,42 @@ def create_incident(
     db.refresh(incident)
 
     return incident
+
+def get_farmer_incidents(
+    db: Session,
+    current_user: User,
+) -> list[Incident]:
+    return (
+        db.query(Incident)
+        .filter(Incident.farmer_id == current_user.id)
+        .order_by(Incident.created_at.desc())
+        .all()
+    )
+
+def get_incident_by_id(
+    db: Session,
+    incident_id: int,
+    current_user: User,
+) -> Incident | None:
+    return (
+        db.query(Incident)
+        .filter(
+            Incident.id == incident_id,
+            Incident.farmer_id == current_user.id,
+        )
+        .first()
+    )
+
+def get_incident_by_id(
+    db: Session,
+    incident_id: int,
+    current_user: User,
+) -> Incident | None:
+    return (
+        db.query(Incident)
+        .filter(
+            Incident.id == incident_id,
+            Incident.farmer_id == current_user.id,
+        )
+        .first()
+    )

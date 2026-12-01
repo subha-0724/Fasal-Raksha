@@ -6,6 +6,7 @@ from app import __version__
 from app.routes.auth import router as auth_router
 from app.routes.users import router as users_router
 from app.routes.incidents import router as incidents_router
+from app.routes.evidence import router as evidence_router
 settings = get_settings()
 
 app = FastAPI(
@@ -27,6 +28,7 @@ app.add_middleware(
 app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
 app.include_router(users_router, prefix=settings.API_V1_PREFIX)
 app.include_router(incidents_router, prefix=settings.API_V1_PREFIX)
+app.include_router(evidence_router, prefix=settings.API_V1_PREFIX)
 @app.get("/")
 def root():
     return {
