@@ -1,16 +1,21 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy.orm import Session
+
 import os
 import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
 from app.core.deps import get_db, get_current_user
-from app.models.user import User
+from app.config import get_settings
+from app.models.user import User, UserRole
 from app.models.incident import Incident
 from app.models.evidence import Evidence
 from app.schemas.evidence import EvidenceResponse
-from app.config import get_settings
 from app.services.evidence_service import get_incident_evidence
-from fastapi.responses import FileResponse
-from pathlib import Path
+from app.services.incident_service import get_incident_by_id_for_officer
+
 
 router = APIRouter(
     prefix="/incidents",
@@ -18,9 +23,60 @@ router = APIRouter(
 )
 
 settings = get_settings()
-UPLOAD_DIR = str(Path(settings.UPLOAD_DIR).resolve())
+UPLOAD_DIR = Path(settings.UPLOAD_DIR).resolve()
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+def get_authorized_incident(
+    db: Session,
+    incident_id: int,
+    current_user: User,
+):
+    incident = (
+        db.query(Incident)
+        .filter(Incident.id == incident_id)
+        .first()
+    )
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found",
+        )
+
+    if current_user.role == UserRole.FARMER:
+        if incident.farmer_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only access your own incident evidence",
+            )
+        return incident
+
+    if current_user.role in {
+        UserRole.FOREST_OFFICER,
+        UserRole.AGRICULTURE_OFFICER,
+        UserRole.ADMIN,
+    }:
+        authorized_incident = get_incident_by_id_for_officer(
+            db=db,
+            incident_id=incident_id,
+            current_user=current_user,
+        )
+
+        if authorized_incident is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to access this incident",
+            )
+
+        return authorized_incident
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="You are not authorized to access evidence",
+    )
+
 
 @router.post(
     "/{incident_id}/evidence",
@@ -33,7 +89,7 @@ def upload_evidence(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role.value != "farmer":
+    if current_user.role != UserRole.FARMER:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only farmers can upload evidence",
@@ -58,13 +114,14 @@ def upload_evidence(
         settings.allowed_image_types_list
         + settings.allowed_video_types_list
     )
+
     if file.content_type not in allowed_types:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported file type",
         )
-    max_size = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
+    max_size = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
     file_content = file.file.read(max_size + 1)
 
     if len(file_content) > max_size:
@@ -72,6 +129,7 @@ def upload_evidence(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"File size exceeds {settings.MAX_UPLOAD_SIZE_MB} MB",
         )
+
     signatures_valid = {
         "image/jpeg": file_content.startswith(b"\xff\xd8\xff"),
         "image/png": file_content.startswith(b"\x89PNG\r\n\x1a\n"),
@@ -93,32 +151,28 @@ def upload_evidence(
             detail="File content does not match its declared type",
         )
 
-    file.file.seek(0)
     extension_map = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "video/mp4": ".mp4",
-    "video/webm": ".webm",
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+        "video/mp4": ".mp4",
+        "video/webm": ".webm",
     }
 
-    file_extension = extension_map.get(file.content_type, "")
-    
-
-
-
+    file_extension = extension_map[file.content_type]
     unique_filename = f"{uuid.uuid4().hex}{file_extension}"
 
-    file_path = os.path.join(UPLOAD_DIR, unique_filename)
-    with open(file_path, "wb") as buffer:
-        buffer.write(file_content)
+    file_path = UPLOAD_DIR / unique_filename
 
     try:
+        with open(file_path, "wb") as buffer:
+            buffer.write(file_content)
+
         evidence = Evidence(
             incident_id=incident.id,
             file_name=file.filename or unique_filename,
-            file_path=file_path,
-            file_type=file.content_type or "application/octet-stream",
+            file_path=str(file_path),
+            file_type=file.content_type,
         )
 
         db.add(evidence)
@@ -128,12 +182,14 @@ def upload_evidence(
     except Exception:
         db.rollback()
 
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        if file_path.exists():
+            file_path.unlink()
 
         raise
 
     return evidence
+
+
 @router.get(
     "/{incident_id}/evidence",
     response_model=list[EvidenceResponse],
@@ -143,31 +199,18 @@ def list_incident_evidence(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role.value != "farmer":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only farmers can view their own evidence",
-        )
-
-    incident = (
-        db.query(Incident)
-        .filter(
-            Incident.id == incident_id,
-            Incident.farmer_id == current_user.id,
-        )
-        .first()
+    get_authorized_incident(
+        db=db,
+        incident_id=incident_id,
+        current_user=current_user,
     )
-
-    if incident is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Incident not found",
-        )
 
     return get_incident_evidence(
         db=db,
         incident_id=incident_id,
     )
+
+
 @router.get(
     "/{incident_id}/evidence/{evidence_id}/file",
 )
@@ -177,26 +220,11 @@ def download_evidence_file(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role.value != "farmer":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only farmers can access evidence files",
-        )
-
-    incident = (
-        db.query(Incident)
-        .filter(
-            Incident.id == incident_id,
-            Incident.farmer_id == current_user.id,
-        )
-        .first()
+    get_authorized_incident(
+        db=db,
+        incident_id=incident_id,
+        current_user=current_user,
     )
-
-    if incident is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Incident not found",
-        )
 
     evidence = (
         db.query(Evidence)
@@ -213,19 +241,26 @@ def download_evidence_file(
             detail="Evidence not found",
         )
 
-    upload_root = Path(UPLOAD_DIR).resolve()
-    file_path = Path(evidence.file_path).resolve()
+    original_path = Path(evidence.file_path)
 
-    if upload_root not in file_path.parents:
+    if original_path.is_symlink():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid evidence file path",
         )
 
-    if file_path.is_symlink() or not file_path.is_file():
+    file_path = original_path.resolve()
+
+    if UPLOAD_DIR not in file_path.parents:
         raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Evidence file not found or is invalid",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid evidence file path",
+        )
+
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Evidence file not found",
         )
 
     return FileResponse(

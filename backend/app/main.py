@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.routes.wildlife import router as wildlife_router
 
 from app.config import get_settings
 from app import __version__
@@ -29,6 +30,7 @@ app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
 app.include_router(users_router, prefix=settings.API_V1_PREFIX)
 app.include_router(incidents_router, prefix=settings.API_V1_PREFIX)
 app.include_router(evidence_router, prefix=settings.API_V1_PREFIX)
+app.include_router(wildlife_router, prefix=settings.API_V1_PREFIX)
 @app.get("/")
 def root():
     return {
