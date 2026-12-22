@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-
+from app.schemas.wildlife import WildlifeAnalysisResponse
 from app.core.deps import get_db, get_current_user
 from app.config import get_settings
 from app.models.user import User, UserRole
@@ -11,8 +11,11 @@ from app.models.incident import DamageType
 from app.models.evidence import Evidence
 from app.services.incident_service import get_incident_by_id_for_officer
 from app.ai.wildlife_detector import analyze_wildlife_image
-from app.schemas.wildlife import WildlifeAnalysisResponse
-
+from app.schemas.wildlife import (
+    WildlifeAnalysisResponse,
+    WildlifeAnalysisHistoryResponse,
+)
+from app.models.wildlife_analysis import WildlifeAnalysis
 
 router = APIRouter(
     prefix="/incidents",
@@ -117,6 +120,50 @@ def analyze_evidence(
             detail="Wildlife analysis failed",
         )
 
+        # Save the AI analysis result to the database.
+    try:
+        analysis = WildlifeAnalysis(
+            evidence_id=evidence.id,
+            wildlife_detected=result["wildlife_detected"],
+            total_detections=result["total_detections"],
+            detections=result["detections"],
+            model_name="YOLOv8n (COCO pretrained)",
+        )
+
+        db.add(analysis)
+        db.commit()
+        db.refresh(analysis)
+
+    except Exception:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save wildlife analysis",
+        )
+
+    # Save the AI analysis result to the database.
+    try:
+        analysis = WildlifeAnalysis(
+            evidence_id=evidence.id,
+            wildlife_detected=result["wildlife_detected"],
+            total_detections=result["total_detections"],
+            detections=result["detections"],
+            model_name="YOLOv8n (COCO pretrained)",
+        )
+
+        db.add(analysis)
+        db.commit()
+        db.refresh(analysis)
+
+    except Exception:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save wildlife analysis",
+        )
+
     return {
         "evidence_id": evidence.id,
         "incident_id": incident.id,
@@ -129,3 +176,66 @@ def analyze_evidence(
             "Human officer verification is required."
         ),
     }
+@router.get(
+    "/{incident_id}/evidence/{evidence_id}/analyses",
+    response_model=list[WildlifeAnalysisHistoryResponse],
+)
+def get_wildlife_analysis_history(
+    incident_id: int,
+    evidence_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # Only forest officers and admins can view analysis history.
+    allowed_roles = {
+        UserRole.FOREST_OFFICER,
+        UserRole.ADMIN,
+    }
+
+    if current_user.role not in allowed_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only forest officers and admins can view wildlife analysis history",
+        )
+
+    # Verify access to the animal incident.
+    incident = get_incident_by_id_for_officer(
+        db=db,
+        incident_id=incident_id,
+        current_user=current_user,
+    )
+
+    if incident is None or incident.damage_type != DamageType.ANIMAL:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Animal incident not found or access denied",
+        )
+
+    # Verify that the evidence belongs to this incident.
+    evidence = (
+        db.query(Evidence)
+        .filter(
+            Evidence.id == evidence_id,
+            Evidence.incident_id == incident_id,
+        )
+        .first()
+    )
+
+    if evidence is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Evidence not found",
+        )
+
+    # Retrieve saved analyses, newest first.
+    analyses = (
+        db.query(WildlifeAnalysis)
+        .filter(WildlifeAnalysis.evidence_id == evidence_id)
+        .order_by(
+            WildlifeAnalysis.created_at.desc(),
+            WildlifeAnalysis.id.desc(),
+        )
+        .all()
+    )
+
+    return analyses

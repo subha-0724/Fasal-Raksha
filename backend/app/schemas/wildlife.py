@@ -1,3 +1,4 @@
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
@@ -26,3 +27,18 @@ class WildlifeAnalysisResponse(BaseModel):
     detections: list[WildlifeDetectionResponse]
     model_name: str
     advisory: str
+
+
+class WildlifeAnalysisHistoryResponse(BaseModel):
+    model_config = ConfigDict(
+        from_attributes=True,
+        protected_namespaces=(),
+    )
+
+    id: int
+    evidence_id: int
+    wildlife_detected: bool
+    total_detections: int
+    detections: list[WildlifeDetectionResponse]
+    model_name: str
+    created_at: datetime
